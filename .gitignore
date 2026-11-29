@@ -1,0 +1,10 @@
+# build output
+*.exe
+out/
+
+# third-party driver installer: get it from the official release page
+driver/
+
+# per-PC settings the app creates
+settings.txt
+keymap.txt
