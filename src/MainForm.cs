@@ -14,7 +14,7 @@ namespace Lite2Connect
 
     public sealed class MainForm : Form
     {
-        const int W = 440, H = 692;
+        const int W = 440, H = 750;
         const string DriverPage = "https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0";
 
         static readonly Color Bg = Hex(0x141218), Card = Hex(0x211F26), CardHigh = Hex(0x2B2930),
@@ -33,6 +33,16 @@ namespace Lite2Connect
         KeyMap keymap;
         DateTime keymapTime;
         int ticks;
+
+        // vibration: the last value the game asked for, shared with the driver thread
+        readonly object rumbleGate = new object();
+        static readonly float[] Strengths = { 0.4f, 0.7f, 1.0f };
+        static readonly string[] StrengthNames = { "약", "중", "강" };
+        bool rumbleOn = true;
+        int strength = 2;
+        byte gameHeavy, gameLight;
+        int gameSince, testStart;
+        bool testing;
 
         public readonly Reader Pad;
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
@@ -75,8 +85,44 @@ namespace Lite2Connect
             lock (gate) if (output != null) output.Apply(s);
         }
 
+        void GameRumble(byte heavy, byte light)
+        {
+            lock (rumbleGate)
+            {
+                if (heavy != gameHeavy || light != gameLight) gameSince = Environment.TickCount;
+                gameHeavy = heavy;
+                gameLight = light;
+                UpdateRumble();
+            }
+        }
+
+        void TestRumble()
+        {
+            lock (rumbleGate) { testing = true; testStart = Environment.TickCount; UpdateRumble(); }
+        }
+
+        // Works out what the pad should be doing now and hands it to the reader.
+        void UpdateRumble()
+        {
+            lock (rumbleGate)
+            {
+                float heavy = 0, light = 0;
+                // A game that ends without stopping the motors would leave them running: give up after 10 s unchanged.
+                if (rumbleOn && unchecked(Environment.TickCount - gameSince) < 10000)
+                {
+                    heavy = gameHeavy / 255f;
+                    light = gameLight / 255f;
+                }
+                if (testing && unchecked(Environment.TickCount - testStart) >= 700) testing = false;
+                if (testing) heavy = light = 1;       // the test button works even when forwarding is off
+                float k = Strengths[strength];
+                Pad.SetRumble(Rumble.Encode(heavy * k, light * k));
+            }
+        }
+
         void Tick()
         {
+            UpdateRumble();
             if (++ticks % 60 == 0)
             {
                 // pick up a freshly installed driver or an edited key map without a restart
@@ -97,7 +143,7 @@ namespace Lite2Connect
             PadState s = Pad.Latest;
             return string.Join("|", new object[] { Pad.Connected, Pad.Bluetooth, Pad.Problem, s.Battery, (int)s.Buttons,
                 Math.Round(s.LX * 24), Math.Round(s.LY * 24), Math.Round(s.RX * 24), Math.Round(s.RY * 24),
-                mode, driver, outputProblem, letterLayout, keymap == null ? 0 : keymap.Errors.Count });
+                mode, driver, outputProblem, letterLayout, rumbleOn, strength, keymap == null ? 0 : keymap.Errors.Count });
         }
 
         void ReloadKeymap()
@@ -128,7 +174,7 @@ namespace Lite2Connect
                 {
                     if (next == Mode.Xbox && driver)
                     {
-                        var x = new XboxOutput();
+                        var x = new XboxOutput(GameRumble);
                         x.LetterLayout = letterLayout;
                         output = x;
                     }
@@ -150,6 +196,9 @@ namespace Lite2Connect
                     if (line == "mode=Keyboard") mode = Mode.Keyboard;
                     if (line == "mode=Off") mode = Mode.Off;
                     if (line == "letters=True") letterLayout = true;
+                    if (line == "rumble=False") rumbleOn = false;
+                    for (int i = 0; i < Strengths.Length; i++)
+                        if (line == "strength=" + i) strength = i;
                 }
             }
             catch (IOException) { }
@@ -157,7 +206,7 @@ namespace Lite2Connect
 
         void SaveSettings()
         {
-            try { File.WriteAllLines(settingsPath, new string[] { "mode=" + mode, "letters=" + letterLayout }); }
+            try { File.WriteAllLines(settingsPath, new string[] { "mode=" + mode, "letters=" + letterLayout, "rumble=" + rumbleOn, "strength=" + strength }); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
@@ -165,8 +214,9 @@ namespace Lite2Connect
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             timer.Stop();
-            Pad.Stop();
             lock (gate) if (output != null) { output.Dispose(); output = null; }
+            lock (rumbleGate) { testing = false; gameHeavy = gameLight = 0; UpdateRumble(); }
+            Pad.Stop();
             base.OnFormClosed(e);
         }
 
@@ -297,7 +347,26 @@ namespace Lite2Connect
             Pill(new RectangleF(318, 180, 106, 44), "끄기", mode == Mode.Off, delegate { SwitchTo(Mode.Off); SaveSettings(); });
 
             DrawModeCard();
+            DrawRumbleCard();
+            g.TranslateTransform(0, 58);     // the controller picture sits below the vibration row
             DrawPad(s);
+        }
+
+        void DrawRumbleCard()
+        {
+            Box(new RectangleF(16, 380, 408, 52), 24, Card);
+            Pill(new RectangleF(24, 388, 136, 36), rumbleOn ? "게임 진동 켬" : "게임 진동 끔", rumbleOn,
+                delegate { rumbleOn = !rumbleOn; RumbleChanged(); });
+            Pill(new RectangleF(168, 388, 112, 36), "세기 " + StrengthNames[strength], false,
+                delegate { strength = (strength + 1) % Strengths.Length; RumbleChanged(); TestRumble(); });
+            Pill(new RectangleF(288, 388, 128, 36), "진동 시험", false, TestRumble);
+        }
+
+        void RumbleChanged()
+        {
+            UpdateRumble();
+            SaveSettings();
+            Invalidate();
         }
 
         void DrawModeCard()

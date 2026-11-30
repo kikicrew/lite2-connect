@@ -44,6 +44,22 @@ namespace Lite2Connect
         }
     }
 
+    // Vibration in the Switch format: 4 bytes holding a high and a low band, each with its own strength.
+    public static class Rumble
+    {
+        // low is the heavy motor, high the light one, both 0..1. Frequencies stay at 160 Hz and 320 Hz.
+        public static byte[] Encode(float low, float high)
+        {
+            int l = Step(low), h = Step(high);
+            return new byte[] { 0x00, (byte)(0x01 + 2 * h), (byte)(0x40 + (l % 2) * 0x80), (byte)(0x40 + l / 2) };
+        }
+
+        // Step 100 is the strongest value considered safe in public documentation of the protocol.
+        static int Step(float v) { return (int)Math.Round(Math.Max(0f, Math.Min(1f, v)) * 100); }
+
+        public static bool IsSilent(byte[] d) { return d[1] == 0x01 && d[2] == 0x40 && d[3] == 0x40; }
+    }
+
     public sealed class SwitchParser
     {
         // 0x30: full report, 12-bit sticks. 0x3F: simple Bluetooth report, 16-bit sticks.

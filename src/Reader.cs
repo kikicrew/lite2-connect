@@ -24,19 +24,29 @@ namespace Lite2Connect
         readonly object gate = new object();
         volatile bool running = true;
         byte packet;
+        volatile byte[] rumble = Lite2Connect.Rumble.Encode(0, 0);
+        int silenceLeft;                         // stop commands still to send after vibration ends
+        Thread thread;
 
         public Reader(Action<PadState> onState) { this.onState = onState; }
+
+        // Safe to call from any thread; the reader thread sends it between input reports.
+        public void SetRumble(byte[] data) { rumble = data; }
 
         public PadState Latest { get { lock (gate) return latest; } }
 
         public void Start()
         {
-            var t = new Thread(Run);
-            t.IsBackground = true;
-            t.Start();
+            thread = new Thread(Run);
+            thread.IsBackground = true;
+            thread.Start();
         }
 
-        public void Stop() { running = false; }
+        public void Stop()
+        {
+            running = false;
+            if (thread != null) thread.Join(500);    // lets it stop the vibration before the process exits
+        }
 
         // Nintendo vendor 057E, Pro Controller 2009. Bluetooth paths spell it "VID&0002057e_PID&2009".
         public static bool IsSwitchPad(string path)
@@ -65,6 +75,7 @@ namespace Lite2Connect
                     else Session(path);
                 }
                 catch (Exception e) { Problem = e.Message; }
+                if (!running) return;
 
                 if (Connected)
                 {
@@ -111,6 +122,8 @@ namespace Lite2Connect
                 Subcommand(h, outputLength, 0x03, 0x30);       // full input reports
                 Thread.Sleep(50);
                 Subcommand(h, outputLength, 0x30, 0x01);       // player 1 light
+                Thread.Sleep(50);
+                Subcommand(h, outputLength, 0x48, 0x01);       // enable vibration
 
                 var parser = new SwitchParser();
                 var buffer = new byte[inputLength];
@@ -125,8 +138,26 @@ namespace Lite2Connect
                     Connected = true;
                     Problem = null;
                     Publish(s);
+                    SendRumble(h, outputLength);
                 }
+                for (int i = 0; i < 3; i++) { WriteRumble(h, outputLength, Lite2Connect.Rumble.Encode(0, 0)); Thread.Sleep(15); }
             }
+        }
+
+        // The pad needs the command repeated while it should vibrate; input reports pace it.
+        void SendRumble(SafeFileHandle h, int length)
+        {
+            byte[] now = rumble;
+            if (!Lite2Connect.Rumble.IsSilent(now)) silenceLeft = 3;
+            else if (silenceLeft > 0) silenceLeft--;
+            else return;
+            WriteRumble(h, length, now);
+        }
+
+        void WriteRumble(SafeFileHandle h, int length, byte[] d)
+        {
+            // report 0x10: counter, left side, right side
+            Write(h, length, new byte[] { 0x10, (byte)(packet++ & 0x0F), d[0], d[1], d[2], d[3], d[0], d[1], d[2], d[3] });
         }
 
         void Subcommand(SafeFileHandle h, int length, byte id, byte arg)

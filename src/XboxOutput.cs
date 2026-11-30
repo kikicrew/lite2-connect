@@ -1,6 +1,7 @@
 // Virtual Xbox 360 controller through the ViGEmBus driver.
 // Protocol constants follow ViGEmClient (MIT, (c) 2016-2023 Nefarius Software Solutions e.U. and Contributors).
 using System;
+using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
 namespace Lite2Connect
@@ -18,15 +19,23 @@ namespace Lite2Connect
         static uint Ioctl(uint function) { return (0x2Au << 16) | (2u << 14) | (function << 2); }
         public static readonly uint PlugIn = Ioctl(0x801), UnPlug = Ioctl(0x802), CheckVersion = Ioctl(0x803),
             WaitReady = Ioctl(0x804), Submit = Ioctl(0x801 + 0x201);
+        // This one also needs FILE_READ_DATA because the driver writes the motor strengths back.
+        public static readonly uint Notification = Ioctl(0x801 + 0x200) | (1u << 14);
 
         readonly SafeFileHandle bus;
+        readonly string busPath;
+        readonly Action<byte, byte> onRumble;
+        Thread listener;
+        volatile bool closing;
         readonly int serial;
         public bool LetterLayout;       // true: the button printed "A" acts as Xbox A
 
         public static bool DriverInstalled() { return Native.InterfacePaths(Bus).Count > 0; }
 
-        public XboxOutput()
+        // onRumble(heavy, light) is called from a background thread when a game changes the vibration.
+        public XboxOutput(Action<byte, byte> onRumble)
         {
+            this.onRumble = onRumble;
             foreach (string path in Native.InterfacePaths(Bus))
             {
                 SafeFileHandle h = Native.Open(path);
@@ -39,6 +48,10 @@ namespace Lite2Connect
                     Send(h, WaitReady, Words(8, n));
                     bus = h;
                     serial = n;
+                    busPath = path;
+                    listener = new Thread(Listen);
+                    listener.IsBackground = true;
+                    listener.Start();
                     return;
                 }
                 h.Dispose();
@@ -96,10 +109,29 @@ namespace Lite2Connect
 
         public void Apply(PadState s) { Send(bus, Submit, BuildReport(serial, s, LetterLayout)); }
 
+        void Listen()
+        {
+            // A second handle: this request waits for the game and would block input on a shared one.
+            using (SafeFileHandle h = Native.Open(busPath))
+            {
+                while (!closing)
+                {
+                    // size, serial, then the driver fills heavy motor, light motor and LED number
+                    var data = Words(12, serial, 0);
+                    int returned;
+                    if (!Native.DeviceIoControl(h, Notification, data, data.Length, data, data.Length, out returned, IntPtr.Zero)) return;
+                    if (!closing) onRumble(data[8], data[9]);
+                }
+            }
+        }
+
         public void Dispose()
         {
-            Send(bus, UnPlug, Words(8, serial));
+            closing = true;
+            Send(bus, UnPlug, Words(8, serial));      // also completes the waiting request
+            listener.Join(500);
             bus.Dispose();
+            onRumble(0, 0);
         }
     }
 }

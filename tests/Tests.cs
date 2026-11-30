@@ -87,6 +87,13 @@ namespace Lite2Connect
             Check(Reader.IsSwitchPad(@"\\?\HID#VID_057E&PID_2009#6&1"), "path: usb");
             Check(!Reader.IsSwitchPad(@"\\?\hid#vid_045e&pid_028e#1"), "path: other pad");
 
+            Check(BitConverter.ToString(Rumble.Encode(0, 0)) == "00-01-40-40" && Rumble.IsSilent(Rumble.Encode(0, 0)), "rumble: silent");
+            Check(BitConverter.ToString(Rumble.Encode(0.5f, 0.5f)) == "00-65-40-59", "rumble: half");
+            Check(BitConverter.ToString(Rumble.Encode(1, 1)) == "00-C9-40-72" && BitConverter.ToString(Rumble.Encode(5, 5)) == "00-C9-40-72", "rumble: full and clamped");
+            Check(BitConverter.ToString(Rumble.Encode(0.01f, 0)) == "00-01-C0-40" && !Rumble.IsSilent(Rumble.Encode(0.01f, 0)), "rumble: heavy only, odd step");
+            Check(!Rumble.IsSilent(Rumble.Encode(0, 1)), "rumble: light only");
+            Check(XboxOutput.Notification == 0x2AE804, "ioctl: notification");
+
             Console.WriteLine((total - failed) + "/" + total + " passed");
             return failed == 0 ? 0 : 1;
         }
